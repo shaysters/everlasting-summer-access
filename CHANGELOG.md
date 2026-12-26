@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The installer accepts Windows copies from other stores, not only Steam. They haven't been tested yet; the README says how to install into one.
+
 ## 0.10.3
 
 - Descriptions are only read when something changes. When the game redraws the same place, or shows the same people, picture or caption again, the mod stays quiet instead of repeating it. A new place, someone arriving, a change of clothes or a new caption is still read. Press D to hear the scene again at any time.

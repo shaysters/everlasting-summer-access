@@ -18,11 +18,15 @@ It works with NVDA, JAWS and other Windows screen readers, and falls back to Win
 2. Download **EverlastingSummerAccessInstaller.exe** from the [latest release](https://github.com/shaysters/everlasting-summer-access/releases/latest).
 3. Run it. It finds your Steam copy of Everlasting Summer by itself. If it can't, use the Browse button next to the game folder and choose the folder that contains `Everlasting Summer.exe`.
 4. Choose **Install**.
-5. Start Everlasting Summer from Steam as usual. The mod starts speaking straight away.
+5. Start Everlasting Summer as usual. The mod starts speaking straight away.
 
 If the installer won't start and mentions `VCRUNTIME140.dll`, install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) and try again.
 
 The first time you start the game it asks for a language. The mod reads the list; choose English with Enter. The game then shows its license (Up and Down to read it, Enter on "Yes" to accept) and a disclaimer, which the mod reads. Press Enter to continue past the disclaimer; the game shows it every time it starts.
+
+### Copies from other stores
+
+The mod doesn't depend on Steam, so a Windows copy you got somewhere else should work the same. So far only the Steam copy has been tested. For any other copy, use the Browse button and choose the folder that contains `Everlasting Summer.exe`. Please say on the Discord how it went.
 
 ### Updating and uninstalling
 

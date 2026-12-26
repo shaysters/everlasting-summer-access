@@ -9,7 +9,12 @@
   ],
   "game": "everlasting-summer",
   "distributions": {
-    "steam": "supported"
+    "steam": "supported",
+    "epic": "untested",
+    "gog": "untested",
+    "gamepass": "untested",
+    "itch": "untested",
+    "standalone": "untested"
   },
   "channels": {
     "stable": {
