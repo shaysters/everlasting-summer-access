@@ -1,0 +1,624 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2a2177e..72eae4f 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -3,7 +3,7 @@ resolver = "2"
+ members = ["crates/loadstone-core", "crates/loadstone-cli", "crates/loadstone-bridge"]
+ 
+ [workspace.package]
+-version = "0.2.0"
++version = "0.2.1"
+ edition = "2021"
+ license = "MIT"
+ 
+diff --git a/SPEC.md b/SPEC.md
+index e4ff024..7ba6c3d 100644
+--- a/SPEC.md
++++ b/SPEC.md
+@@ -363,6 +363,17 @@ mods that omit their own copy resolve to it through the scope chain (§2.1).
+   { "appId": 9999999, "dirName": "Example Game Demo", "name": "demo" }
+ ]
+ ```
++- `detect.itch.gameId` — the number itch.io gives the game (`id` in
++  `https://<author>.itch.io/<game>/data.json`). Copies installed with the itch
++  app are found through the app's own list of installs, on any drive.
++- `detect.standalone.searchDownloads` — `true` for a game players download as a
++  zip and unpack themselves: Downloads, Desktop, Documents and Games are searched
++  for the `markers`, a few folders deep.
++- `detect.standalone.searchStores` — `true` to look for the `markers` in every
++  store's installs, without knowing the store's id or folder name for the game:
++  all Steam libraries, all of the itch app's installs, the Epic launcher's manifests, GOG's registry keys, the
++  Xbox app's folder on each drive, and the install folders of all programs that
++  Windows lists. Use it only when the markers are unique to the game.
+ - `userData` — per-platform user-data root, resolved into `${userData}`.
+ - `paths` — named locations resolved into `${game.<name>}` tokens. Entries may
+   themselves use tokens and may be overridden per platform or distribution with an
+diff --git a/crates/loadstone-core/Cargo.toml b/crates/loadstone-core/Cargo.toml
+index 7e950ea..8bf53ac 100644
+--- a/crates/loadstone-core/Cargo.toml
++++ b/crates/loadstone-core/Cargo.toml
+@@ -12,6 +12,8 @@ semver.workspace = true
+ anyhow.workspace = true
+ sha2.workspace = true
+ dirs = "6"
++# Reads the itch app's list of installed games.
++rusqlite = { version = "0.32", features = ["bundled"] }
+ glob = "0.3"
+ zip = { version = "2", default-features = false, features = ["deflate"] }
+ tar = "0.4"
+@@ -26,6 +28,10 @@ fluent-langneg = { version = "0.13", features = ["cldr"] }
+ unic-langid = { version = "0.9", features = ["likelysubtags"] }
+ sys-locale = "0.3"
+ 
++[target.'cfg(windows)'.dependencies]
++# Install folders that GOG and other stores write to the registry.
++winreg = "0.55"
++
+ [dev-dependencies]
+ fluent-syntax = "0.12"
+ regex = "1.13"
+diff --git a/crates/loadstone-core/examples/detect.rs b/crates/loadstone-core/examples/detect.rs
+new file mode 100644
+index 0000000..3bc8066
+--- /dev/null
++++ b/crates/loadstone-core/examples/detect.rs
+@@ -0,0 +1,14 @@
++//! Prints every copy of a game that detection finds on this machine:
++//! `cargo run -p loadstone-core --example detect -- game.json`
++
++fn main() -> anyhow::Result<()> {
++    for file in std::env::args().skip(1) {
++        let text = std::fs::read_to_string(&file)?;
++        let game: loadstone_core::types::GameManifest =
++            serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
++        for found in loadstone_core::detect::detect_all(&game)? {
++            println!("{}\t{}\t{}", game.id, found.distribution, found.game_dir.display());
++        }
++    }
++    Ok(())
++}
+diff --git a/crates/loadstone-core/src/detect.rs b/crates/loadstone-core/src/detect.rs
+index 1b9572b..625bc7f 100644
+--- a/crates/loadstone-core/src/detect.rs
++++ b/crates/loadstone-core/src/detect.rs
+@@ -46,9 +46,26 @@ pub fn infer_distribution(dir: &Path) -> String {
+     {
+         return "gog".to_string();
+     }
++    if dir.ancestors().take(2).any(|d| {
++        d.join("MicrosoftGame.config").exists() || d.join("Content").join("MicrosoftGame.config").exists()
++    }) {
++        return "gamepass".to_string();
++    }
++    if itch_receipt_above(dir) {
++        return "itch".to_string();
++    }
+     "standalone".to_string()
+ }
+ 
++/// The itch app leaves `.itch/receipt.json.gz` in each install folder. The
++/// game may sit in a folder inside that one, as it was in the zip.
++fn itch_receipt_above(dir: &Path) -> bool {
++    dir.ancestors().take(3).any(|d| {
++        let itch = d.join(".itch");
++        itch.join("receipt.json.gz").exists() || itch.join("receipt.json").exists()
++    })
++}
++
+ /// Try to auto-detect the game's first-found copy.
+ /// One Steam app a game package can be installed as. `detect.steam` is
+ /// either a single entry or a list, for games that also ship as a
+@@ -102,10 +119,10 @@ pub fn detect(game: &GameManifest) -> Result<Option<DetectedGame>> {
+     Ok(detect_all(game)?.into_iter().next())
+ }
+ 
+-/// Every copy of the game detection can find. Currently implements Steam
+-/// (the only distribution the existing installers detect, though several
+-/// Steam libraries can each hold a copy); other distributions resolve via
+-/// the user browsing to the folder.
++/// Every copy of the game detection can find: Steam libraries, installs of
++/// the itch app and, for games that ask for it, every other store's installs
++/// and direct downloads unpacked in the usual places. Anything else resolves
++/// via the user browsing to the folder.
+ pub fn detect_all(game: &GameManifest) -> Result<Vec<DetectedGame>> {
+     let mut found: Vec<DetectedGame> = Vec::new();
+     let mut seen: Vec<PathBuf> = Vec::new();
+@@ -136,9 +153,353 @@ pub fn detect_all(game: &GameManifest) -> Result<Vec<DetectedGame>> {
+             }
+         }
+     }
++    let mut add = |dir: PathBuf, distribution: String| {
++        let canonical = std::fs::canonicalize(&dir).unwrap_or(dir.clone());
++        if !seen.contains(&canonical) {
++            seen.push(canonical);
++            found.push(DetectedGame { game_dir: dir, distribution });
++        }
++    };
++    // With `searchStores`, everything the itch app installed: the markers
++    // decide, so no id is needed and a demo's own page counts too.
++    let any_store = standalone_flag(game, "searchStores");
++    let itch_id = itch_game_id(game).filter(|_| !any_store);
++    if any_store || itch_id.is_some() {
++        if let Some(data) = dirs::config_dir() {
++            for install in itch_installs(&data.join("itch"), itch_id) {
++                for dir in find_markers(game, Root::One(&install), 2) {
++                    add(dir, "itch".to_string());
++                }
++            }
++        }
++    }
++    if any_store {
++        for (dir, distribution) in store_copies(game) {
++            add(dir, distribution);
++        }
++    }
++    if standalone_flag(game, "searchDownloads") {
++        for dir in unpacked_copies(game, &download_places()) {
++            let distribution = infer_distribution(&dir);
++            add(dir, distribution);
++        }
++    }
+     Ok(found)
+ }
+ 
++/// `detect.itch.gameId`: the number itch.io gives the game (`id` in
++/// `https://<author>.itch.io/<game>/data.json`).
++fn itch_game_id(game: &GameManifest) -> Option<i64> {
++    match game.detect.distributions.get("itch")?.get("gameId")? {
++        serde_json::Value::Number(n) => n.as_i64(),
++        serde_json::Value::String(s) => s.trim().parse().ok(),
++        _ => None,
++    }
++}
++
++/// Install folders the itch app has for a game, or for all games. The app keeps its installs
++/// ("caves") in an SQLite database. It may be running, so this reads a copy
++/// of the database together with its write-ahead log and never touches the
++/// original. Anything unexpected means nothing found, not an error.
++fn itch_installs(itch_dir: &Path, game_id: Option<i64>) -> Vec<PathBuf> {
++    read_itch_db(&itch_dir.join("db").join("butler.db"), game_id).unwrap_or_default()
++}
++
++fn read_itch_db(db: &Path, game_id: Option<i64>) -> Result<Vec<PathBuf>> {
++    if !db.is_file() {
++        return Ok(Vec::new());
++    }
++    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    let copy = std::env::temp_dir().join(format!("loadstone-itch-{}-{n}", std::process::id()));
++    std::fs::create_dir_all(&copy)?;
++    let result = (|| -> Result<Vec<PathBuf>> {
++        let ours = copy.join("butler.db");
++        std::fs::copy(db, &ours)?;
++        let wal = PathBuf::from(format!("{}-wal", db.display()));
++        if wal.is_file() {
++            std::fs::copy(&wal, copy.join("butler.db-wal"))?;
++        }
++        let conn = rusqlite::Connection::open(&ours)?;
++        let mut query = conn.prepare(
++            "SELECT l.path, c.install_folder_name, c.custom_install_folder FROM caves c \
++             LEFT JOIN install_locations l ON l.id = c.install_location_id WHERE ?1 IS NULL OR c.game_id = ?1",
++        )?;
++        let rows = query.query_map([game_id], |row| {
++            Ok((
++                row.get::<_, Option<String>>(0)?.unwrap_or_default(),
++                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
++                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
++            ))
++        })?;
++        let mut dirs = Vec::new();
++        for (location, folder, custom) in rows.flatten() {
++            if !custom.is_empty() {
++                dirs.push(PathBuf::from(custom));
++            } else if !location.is_empty() && !folder.is_empty() {
++                dirs.push(Path::new(&location).join(folder));
++            }
++        }
++        Ok(dirs)
++    })();
++    let _ = std::fs::remove_dir_all(&copy);
++    result
++}
++
++/// `detect.standalone.searchDownloads`: the game is a zip players unpack
++/// themselves, so look where downloads usually end up.
++/// `detect.standalone.searchStores`: look through every store's installs for
++/// the markers, without knowing the store's id or folder name for the game.
++fn standalone_flag(game: &GameManifest, flag: &str) -> bool {
++    game.detect
++        .distributions
++        .get("standalone")
++        .and_then(|v| v.get(flag))
++        .and_then(|v| v.as_bool())
++        .unwrap_or(false)
++}
++
++fn download_places() -> Vec<PathBuf> {
++    let mut places: Vec<PathBuf> =
++        [dirs::download_dir(), dirs::desktop_dir(), dirs::document_dir()].into_iter().flatten().collect();
++    if let Some(home) = dirs::home_dir() {
++        places.push(home.join("Games"));
++    }
++    places.extend(fixed_drives().into_iter().map(|d| d.join("Games")));
++    places
++}
++
++/// The game in any store's installs, found by its markers alone.
++fn store_copies(game: &GameManifest) -> Vec<(PathBuf, String)> {
++    let mut found = Vec::new();
++    if game.detect.markers.is_empty() {
++        return found;
++    }
++    let mut look = |root: Root, depth: usize, distribution: Option<&str>| {
++        for dir in find_markers(game, root, depth) {
++            let distribution = distribution.map_or_else(|| infer_distribution(&dir), str::to_string);
++            found.push((dir, distribution));
++        }
++    };
++    for root in steam_roots() {
++        let vdf = root.join("steamapps").join("libraryfolders.vdf");
++        let mut libraries =
++            std::fs::read_to_string(vdf).map(|t| parse_vdf_library_paths(&t)).unwrap_or_default();
++        libraries.push(root);
++        for library in libraries {
++            look(Root::Many(&library.join("steamapps").join("common")), 2, Some("steam"));
++        }
++    }
++    if let Some(data) = std::env::var_os("ProgramData") {
++        let manifests = Path::new(&data).join("Epic").join("EpicGamesLauncher").join("Data").join("Manifests");
++        for dir in epic_installs(&manifests) {
++            look(Root::One(&dir), 1, Some("epic"));
++        }
++    }
++    for dir in gog_installs() {
++        look(Root::One(&dir), 1, Some("gog"));
++    }
++    for drive in fixed_drives() {
++        // <root>/<game>/Content
++        look(Root::Many(&xbox_root(&drive)), 2, Some("gamepass"));
++    }
++    // Every other store that lists its games among Windows' installed programs.
++    for dir in listed_programs() {
++        look(Root::One(&dir), 1, None);
++    }
++    found
++}
++
++/// The Epic launcher keeps a JSON file per installed game.
++fn epic_installs(manifests: &Path) -> Vec<PathBuf> {
++    let Ok(entries) = std::fs::read_dir(manifests) else { return Vec::new() };
++    entries
++        .flatten()
++        .map(|e| e.path())
++        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("item")))
++        .filter_map(|p| std::fs::read(p).ok())
++        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
++        .filter_map(|v| v.get("InstallLocation")?.as_str().and_then(install_folder))
++        .collect()
++}
++
++/// Where the Xbox app puts its games on a drive: named in `.GamingRoot`
++/// ("RGBX", a 32-bit count, then the folder in UTF-16), `XboxGames` otherwise.
++fn xbox_root(drive: &Path) -> PathBuf {
++    std::fs::read(drive.join(".GamingRoot"))
++        .ok()
++        .and_then(|bytes| parse_gaming_root(&bytes))
++        .map_or_else(|| drive.join("XboxGames"), |folder| drive.join(folder))
++}
++
++fn parse_gaming_root(bytes: &[u8]) -> Option<String> {
++    let units: Vec<u16> = bytes
++        .strip_prefix(b"RGBX")?
++        .get(4..)?
++        .chunks_exact(2)
++        .map(|c| u16::from_le_bytes([c[0], c[1]]))
++        .take_while(|u| *u != 0)
++        .collect();
++    let folder = String::from_utf16(&units).ok()?;
++    let folder = folder.trim_matches(['\\', '/']);
++    (!folder.is_empty() && !folder.contains(':')).then(|| folder.to_string())
++}
++
++/// An install folder as a store wrote it down. A whole drive is no game.
++fn install_folder(text: &str) -> Option<PathBuf> {
++    let text = text.trim().trim_matches('"').trim();
++    let path = PathBuf::from(text);
++    (path.is_absolute() && path.parent().is_some()).then_some(path)
++}
++
++/// Fixed drives only: asking a card reader or a network drive can take long.
++#[cfg(target_os = "windows")]
++fn fixed_drives() -> Vec<PathBuf> {
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn GetDriveTypeW(root: *const u16) -> u32;
++    }
++    const DRIVE_FIXED: u32 = 3;
++    ('A'..='Z')
++        .map(|letter| format!("{letter}:\\"))
++        .filter(|root| {
++            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
++            // SAFETY: a nul-terminated UTF-16 string that outlives the call.
++            unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_FIXED }
++        })
++        .map(PathBuf::from)
++        .collect()
++}
++
++#[cfg(not(target_os = "windows"))]
++fn fixed_drives() -> Vec<PathBuf> {
++    Vec::new()
++}
++
++/// One value from every subkey of a key, in both the 64- and 32-bit views.
++#[cfg(target_os = "windows")]
++fn registry_folders(hives: &[winreg::HKEY], key: &str, value: &str) -> Vec<PathBuf> {
++    use winreg::enums::{KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
++    let mut out = Vec::new();
++    for hive in hives {
++        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
++            let Ok(list) = winreg::RegKey::predef(*hive).open_subkey_with_flags(key, KEY_READ | view) else {
++                continue;
++            };
++            for name in list.enum_keys().flatten() {
++                let folder = list
++                    .open_subkey_with_flags(&name, KEY_READ | view)
++                    .and_then(|k| k.get_value::<String, _>(value));
++                if let Some(dir) = folder.ok().as_deref().and_then(install_folder) {
++                    if !out.contains(&dir) {
++                        out.push(dir);
++                    }
++                }
++            }
++        }
++    }
++    out
++}
++
++#[cfg(target_os = "windows")]
++fn gog_installs() -> Vec<PathBuf> {
++    registry_folders(&[winreg::enums::HKEY_LOCAL_MACHINE], r"SOFTWARE\GOG.com\Games", "path")
++}
++
++#[cfg(target_os = "windows")]
++fn listed_programs() -> Vec<PathBuf> {
++    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
++    let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
++    registry_folders(&[HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER], key, "InstallLocation")
++}
++
++#[cfg(not(target_os = "windows"))]
++fn gog_installs() -> Vec<PathBuf> {
++    Vec::new()
++}
++
++#[cfg(not(target_os = "windows"))]
++fn listed_programs() -> Vec<PathBuf> {
++    Vec::new()
++}
++
++/// Unpacking gives `<place>/<zip name>/<folder in the zip>`: two levels.
++/// One more only when that finds nothing.
++fn unpacked_copies(game: &GameManifest, places: &[PathBuf]) -> Vec<PathBuf> {
++    if game.detect.markers.is_empty() {
++        return Vec::new();
++    }
++    for depth in [2, 3] {
++        let found: Vec<PathBuf> = places.iter().flat_map(|p| find_markers(game, Root::Many(p), depth)).collect();
++        if !found.is_empty() {
++            return found;
++        }
++    }
++    Vec::new()
++}
++
++/// A marker may name a folder ("Game/Game.exe"). The folder that holds all
++/// games or downloads would match that too, so there only the markers right
++/// inside count.
++fn is_game_folder(game: &GameManifest, dir: &Path, many: bool) -> bool {
++    if !many {
++        return validate_game_dir(game, dir);
++    }
++    let inside = |m: &&String| !m.contains(['/', '\\']);
++    game.detect.markers.iter().filter(inside).any(|m| dir.join(m).exists())
++}
++
++/// Where a search starts: a folder that holds many games or downloads, or
++/// one game's own install folder.
++#[derive(Clone, Copy)]
++enum Root<'a> {
++    Many(&'a Path),
++    One(&'a Path),
++}
++
++/// Folders that hold the game: `root` or up to `depth` levels below it,
++/// nearest first. Hidden folders and links are skipped, and a huge tree is
++/// given up on rather than keeping the user waiting.
++fn find_markers(game: &GameManifest, root: Root, depth: usize) -> Vec<PathBuf> {
++    let (root, many) = match root {
++        Root::Many(dir) => (dir, true),
++        Root::One(dir) => (dir, false),
++    };
++    let mut found = Vec::new();
++    if game.detect.markers.is_empty() || !root.is_dir() {
++        return found;
++    }
++    let mut level = vec![root.to_path_buf()];
++    let mut looked = 0;
++    for d in 0..=depth {
++        let mut next = Vec::new();
++        for dir in level {
++            looked += 1;
++            if looked > 5000 {
++                return found;
++            }
++            if is_game_folder(game, &dir, many && d == 0) {
++                found.push(dir);
++                continue;
++            }
++            if d == depth {
++                continue;
++            }
++            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
++            let mut subs: Vec<PathBuf> = entries
++                .flatten()
++                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
++                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
++                .map(|e| e.path())
++                .collect();
++            subs.sort();
++            next.extend(subs);
++        }
++        level = next;
++    }
++    found
++}
++
+ /// Steam install roots to probe, best first: the registry-configured path,
+ /// then stock locations per platform.
+ fn steam_roots() -> Vec<PathBuf> {
+@@ -429,6 +790,144 @@ mod tests {
+         assert_eq!(infer_distribution(tmp.path()), "steam");
+     }
+ 
++    fn itch_game() -> GameManifest {
++        serde_json::from_value(serde_json::json!({
++            "manifestVersion": 1, "kind": "game", "id": "g", "name": "G",
++            "detect": { "itch": { "gameId": 42 }, "standalone": { "searchDownloads": true },
++                        "markers": ["Game.exe"] }
++        }))
++        .unwrap()
++    }
++
++    fn put_game(dir: &Path) {
++        std::fs::create_dir_all(dir).unwrap();
++        std::fs::write(dir.join("Game.exe"), b"x").unwrap();
++    }
++
++    #[test]
++    fn itch_app_installs_are_read_while_the_app_has_the_database_open() {
++        let tmp = tempfile::tempdir().unwrap();
++        let itch = tmp.path().join("itch");
++        std::fs::create_dir_all(itch.join("db")).unwrap();
++        let apps = tmp.path().join("other drive").join("Spiele ä");
++        put_game(&apps.join("game").join("Game 1.0"));
++        let custom = tmp.path().join("custom");
++        put_game(&custom);
++        assert!(itch_installs(&itch, Some(42)).is_empty()); // no database yet
++
++        // Kept open, so the rows are still in the write-ahead log.
++        let conn = rusqlite::Connection::open(itch.join("db").join("butler.db")).unwrap();
++        conn.execute_batch(
++            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
++             CREATE TABLE install_locations (id TEXT PRIMARY KEY, path TEXT);
++             CREATE TABLE caves (id TEXT PRIMARY KEY, game_id INTEGER, install_location_id TEXT,
++                                 install_folder_name TEXT, custom_install_folder TEXT);",
++        )
++        .unwrap();
++        conn.execute("INSERT INTO install_locations VALUES ('a', ?1)", [apps.to_str().unwrap()]).unwrap();
++        conn.execute("INSERT INTO caves VALUES ('1', 42, 'a', 'game', '')", []).unwrap();
++        conn.execute("INSERT INTO caves VALUES ('2', 42, NULL, '', ?1)", [custom.to_str().unwrap()]).unwrap();
++        conn.execute("INSERT INTO caves VALUES ('3', 7, 'a', 'other', NULL)", []).unwrap();
++        let installs = itch_installs(&itch, Some(42));
++        assert_eq!(installs, vec![apps.join("game"), custom.clone()]);
++        assert_eq!(itch_installs(&itch, None).len(), 3);
++        // The game in a folder of its own inside the install folder.
++        assert_eq!(find_markers(&itch_game(), Root::One(&installs[0]), 2), vec![apps.join("game").join("Game 1.0")]);
++        assert!(itch_installs(&itch, Some(8)).is_empty());
++    }
++
++    #[test]
++    fn a_broken_itch_database_finds_nothing() {
++        let tmp = tempfile::tempdir().unwrap();
++        std::fs::create_dir_all(tmp.path().join("db")).unwrap();
++        std::fs::write(tmp.path().join("db").join("butler.db"), b"not a database").unwrap();
++        assert!(itch_installs(tmp.path(), None).is_empty());
++    }
++
++    #[test]
++    fn itch_installs_are_recognised_when_picked_by_hand() {
++        let tmp = tempfile::tempdir().unwrap();
++        let game = tmp.path().join("game").join("Game 1.0");
++        put_game(&game);
++        assert_eq!(infer_distribution(&game), "standalone");
++        std::fs::create_dir_all(tmp.path().join("game").join(".itch")).unwrap();
++        std::fs::write(tmp.path().join("game").join(".itch").join("receipt.json.gz"), b"x").unwrap();
++        assert_eq!(infer_distribution(&game), "itch");
++    }
++
++    #[test]
++    fn the_folder_of_all_games_is_not_the_game() {
++        let tmp = tempfile::tempdir().unwrap();
++        let game: GameManifest = serde_json::from_value(serde_json::json!({
++            "manifestVersion": 1, "kind": "game", "id": "g", "name": "G",
++            "detect": { "markers": ["Game (New)/Game.exe", "Game/Game.exe", "Game.exe"] }
++        }))
++        .unwrap();
++        let common = tmp.path().join("common");
++        put_game(&common.join("Game"));
++        assert_eq!(find_markers(&game, Root::Many(&common), 2), vec![common.join("Game")]);
++        // Both editions in one folder: that folder is the game.
++        let both = tmp.path().join("both");
++        put_game(&both.join("Bundle").join("Game"));
++        put_game(&both.join("Bundle").join("Game (New)"));
++        assert_eq!(find_markers(&game, Root::Many(&both), 2), vec![both.join("Bundle")]);
++        // A store's own folder for the game is the game, both editions and all.
++        assert_eq!(find_markers(&game, Root::One(&both.join("Bundle")), 1), vec![both.join("Bundle")]);
++    }
++
++    #[test]
++    fn epic_manifests_name_the_install_folders() {
++        let tmp = tempfile::tempdir().unwrap();
++        let dir = tmp.path().join("Epic Games").join("Spiel ä");
++        let item = serde_json::json!({ "InstallLocation": dir.to_str().unwrap(), "AppName": "x" });
++        std::fs::write(tmp.path().join("1.item"), item.to_string()).unwrap();
++        std::fs::write(tmp.path().join("2.item"), b"broken").unwrap();
++        std::fs::write(tmp.path().join("3.txt"), item.to_string()).unwrap();
++        assert_eq!(epic_installs(tmp.path()), vec![dir]);
++        assert!(epic_installs(&tmp.path().join("none")).is_empty());
++    }
++
++    #[test]
++    fn xbox_folder_is_read_or_assumed() {
++        let mut bytes = b"RGBX\x01\0\0\0".to_vec();
++        bytes.extend("My Xbox Games\0".encode_utf16().flat_map(u16::to_le_bytes));
++        assert_eq!(parse_gaming_root(&bytes).as_deref(), Some("My Xbox Games"));
++        assert_eq!(parse_gaming_root(b"RGB"), None);
++        let tmp = tempfile::tempdir().unwrap();
++        assert_eq!(xbox_root(tmp.path()), tmp.path().join("XboxGames"));
++        std::fs::write(tmp.path().join(".GamingRoot"), &bytes).unwrap();
++        assert_eq!(xbox_root(tmp.path()), tmp.path().join("My Xbox Games"));
++        let content = tmp.path().join("Game").join("Content");
++        put_game(&content);
++        std::fs::write(content.join("MicrosoftGame.config"), b"x").unwrap();
++        assert_eq!(infer_distribution(&content), "gamepass");
++    }
++
++    #[test]
++    #[cfg(target_os = "windows")]
++    fn a_whole_drive_is_not_an_install_folder() {
++        assert_eq!(install_folder("C:\\"), None);
++        assert_eq!(install_folder(""), None);
++        assert_eq!(install_folder("Game"), None);
++        assert_eq!(install_folder("\"C:\\Games\\X\""), Some(PathBuf::from("C:\\Games\\X")));
++        assert!(fixed_drives().contains(&PathBuf::from("C:\\")));
++    }
++
++    #[test]
++    fn unpacked_downloads_are_found() {
++        let tmp = tempfile::tempdir().unwrap();
++        let game = itch_game();
++        let places = vec![tmp.path().join("Downloads"), tmp.path().join("Desktop")];
++        assert!(unpacked_copies(&game, &places).is_empty());
++        let deep = places[0].join("games").join("Game").join("Game");
++        put_game(&deep);
++        put_game(&places[0].join(".hidden"));
++        assert_eq!(unpacked_copies(&game, &places), vec![deep]);
++        let near = places[1].join("Game").join("Game");
++        put_game(&near);
++        assert_eq!(unpacked_copies(&game, &places), vec![near]);
++    }
++
+     #[test]
+     fn vdf_tree_parses_launch_options() {
+         let text = r#"

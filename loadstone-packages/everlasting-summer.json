@@ -8,6 +8,10 @@
       "appId": 331470,
       "dirName": "Everlasting Summer"
     },
+    "standalone": {
+      "searchDownloads": true,
+      "searchStores": true
+    },
     "markers": [
       "Everlasting Summer.exe"
     ]

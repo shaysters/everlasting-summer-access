@@ -1,0 +1,41 @@
+# The Windows installer: Loadstone's own build, with installer/loadstone.patch, which lets it find copies
+# from the itch app and unpacked downloads. Used by the release.
+name: Build installer
+on:
+  workflow_call:
+    inputs:
+      loadstone-ref:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: bradjrenshaw/loadstone
+          ref: ${{ inputs.loadstone-ref }}
+          path: loadstone
+      - run: git -C loadstone apply ../installer/loadstone.patch
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wx-static-mt
+          key: wx-3.2.8-windows-static-mt-v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: loadstone
+          key: windows-crt-static
+      - name: Build
+        shell: pwsh
+        env:
+          LOADSTONE_WX_PREFIX: ${{ runner.temp }}/wx-static-mt
+        run: ./loadstone/scripts/build_windows_app.ps1 -ProfilePath installer/profile.json -Name EverlastingSummerAccessInstaller -Out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows
+          path: out/EverlastingSummerAccessInstaller.exe
+          if-no-files-found: error

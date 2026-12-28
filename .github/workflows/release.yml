@@ -20,9 +20,9 @@ on:
         type: string
         required: true
       loadstone-ref:
-        description: Loadstone branch, tag, or commit to build the installer and package with
+        description: Loadstone commit to build with (installer/loadstone.patch must fit it)
         type: string
-        default: master
+        default: 9062579754cceb5d238ee389d70bf45e5190030a
 
 permissions:
   contents: write
@@ -46,10 +46,8 @@ jobs:
 
   installers:
     needs: check
-    uses: bradjrenshaw/loadstone/.github/workflows/build-installer.yml@master
+    uses: ./.github/workflows/installer.yml
     with:
-      profile: installer/profile.json
-      windows-name: EverlastingSummerAccessInstaller
       loadstone-ref: ${{ inputs.loadstone-ref }}
 
   publish:
@@ -59,12 +57,14 @@ jobs:
       run:
         shell: bash
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: bradjrenshaw/loadstone
           ref: ${{ inputs.loadstone-ref }}
           path: loadstone
+      - run: git -C loadstone apply ../installer/loadstone.patch
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: loadstone

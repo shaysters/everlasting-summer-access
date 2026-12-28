@@ -16,7 +16,7 @@ It works with NVDA, JAWS and other Windows screen readers, and falls back to Win
 
 1. Close Everlasting Summer if it's running.
 2. Download **EverlastingSummerAccessInstaller.exe** from the [latest release](https://github.com/shaysters/everlasting-summer-access/releases/latest).
-3. Run it. It finds your Steam copy of Everlasting Summer by itself. If it can't, use the Browse button next to the game folder and choose the folder that contains `Everlasting Summer.exe`.
+3. Run it. It finds Everlasting Summer by itself, from Steam, the itch app, Epic, GOG, the Xbox app or another store, and also if you unpacked it in your Downloads, Desktop or Documents folder or in a folder called Games. If it can't, use the Browse button next to the game folder and choose the folder that contains `Everlasting Summer.exe`.
 4. Choose **Install**.
 5. Start Everlasting Summer as usual. The mod starts speaking straight away.
 
@@ -26,7 +26,7 @@ The first time you start the game it asks for a language. The mod reads the list
 
 ### Copies from other stores
 
-The mod doesn't depend on Steam, so a Windows copy you got somewhere else should work the same. So far only the Steam copy has been tested. For any other copy, use the Browse button and choose the folder that contains `Everlasting Summer.exe`. Please say on the Discord how it went.
+The mod doesn't depend on Steam, so a Windows copy you got somewhere else should work the same. So far only the Steam copy has been tested. If the installer doesn't find your copy, use the Browse button and choose the folder that contains `Everlasting Summer.exe`. Please say on the Discord how it went.
 
 ### Updating and uninstalling
 
