@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 2a2177e..72eae4f 100644
+index 2a2177e..659fb12 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -3,7 +3,7 @@ resolver = "2"
@@ -7,7 +7,7 @@ index 2a2177e..72eae4f 100644
  
  [workspace.package]
 -version = "0.2.0"
-+version = "0.2.1"
++version = "0.2.2"
  edition = "2021"
  license = "MIT"
  
@@ -33,6 +33,43 @@ index e4ff024..7ba6c3d 100644
  - `userData` — per-platform user-data root, resolved into `${userData}`.
  - `paths` — named locations resolved into `${game.<name>}` tokens. Entries may
    themselves use tokens and may be overridden per platform or distribution with an
+diff --git a/app/src/main.cpp b/app/src/main.cpp
+index d29db07..9753b98 100644
+--- a/app/src/main.cpp
++++ b/app/src/main.cpp
+@@ -302,6 +302,7 @@ private:
+     // Self-update: a quiet background check at launch; one question when
+     // a newer build exists.
+     void StartSelfUpdateCheck();
++    void OfferSelfUpdateWhenLoaded(const loadstone::SelfUpdate& update);
+     void OfferSelfUpdate(const loadstone::SelfUpdate& update);
+ 
+     // Operations.
+@@ -1211,7 +1212,23 @@ void LoadstoneFrame::StartSelfUpdateCheck() {
+         }
+         wxTheApp->CallAfter([alive, this, update, ok] {
+             if (!alive->load() || !ok || !update.available) return;
+-            OfferSelfUpdate(update);
++            OfferSelfUpdateWhenLoaded(update);
++        });
++    }).detach();
++}
++
++void LoadstoneFrame::OfferSelfUpdateWhenLoaded(const loadstone::SelfUpdate& update) {
++    if (!fetchInFlight_) {
++        OfferSelfUpdate(update);
++        return;
++    }
++    // The check often finishes while the page is still loading. Ask when
++    // that is done instead of dropping the offer.
++    auto alive = alive_;
++    std::thread([alive, this, update] {
++        std::this_thread::sleep_for(std::chrono::milliseconds(300));
++        wxTheApp->CallAfter([alive, this, update] {
++            if (alive->load()) OfferSelfUpdateWhenLoaded(update);
+         });
+     }).detach();
+ }
 diff --git a/crates/loadstone-core/Cargo.toml b/crates/loadstone-core/Cargo.toml
 index 7e950ea..8bf53ac 100644
 --- a/crates/loadstone-core/Cargo.toml
