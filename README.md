@@ -124,7 +124,12 @@ Follow the routes guide that 7 Days of Summer provides. Its routes are meant to 
 
 ## Settings
 
-The mod's settings are near the end of the game's own **Settings** menu (main menu, or Escape then Settings). Use Up and Down to move, and Enter or Left and Right to turn a setting on or off. Changes are saved immediately.
+The mod's settings are near the end of the game's own **Settings** menu (main menu, or Escape then Settings).
+
+- Up and Down: move.
+- Enter, Left or Right: turn a setting on or off.
+
+Changes are saved immediately.
 
 - **Describe scenes** (on by default): read a description of each background and illustration when it appears. A description is only read when the picture changes, not when the game redraws the same place; press D to hear it again.
 - **Announce characters arriving and leaving** (on by default): also says when a character changes clothes, for example into a swimsuit.
